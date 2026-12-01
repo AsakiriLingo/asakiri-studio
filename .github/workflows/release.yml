@@ -21,7 +21,9 @@ jobs:
           - platform: ubuntu-22.04
             args: ""
             rust-targets: ""
-          - platform: windows-latest
+          # Pinned: windows-latest/windows-2025 ship VS 2026, whose MSVC fails
+          # to compile Piper's pinned espeak-ng (__has_include_next, C7780).
+          - platform: windows-2022
             args: ""
             rust-targets: ""
     runs-on: ${{ matrix.platform }}
@@ -120,7 +122,7 @@ jobs:
           find "$dest" -name 'libpiper.so*' -type f -exec patchelf --set-rpath '$ORIGIN' {} \;
 
       - name: Build Piper engine (Windows)
-        if: matrix.platform == 'windows-latest'
+        if: matrix.platform == 'windows-2022'
         shell: pwsh
         env:
           PIPER1_VERSION: "1.7.0"
