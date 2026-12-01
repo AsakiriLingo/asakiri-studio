@@ -70,6 +70,35 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # Piper's CMake downloads ONNX Runtime from github.com/microsoft/onnxruntime,
+      # which now 404s. Use Microsoft's NuGet package instead (same 1.22.0 binaries)
+      # laid out like the old release archive, and pass it via ONNXRUNTIME_DIR.
+      - name: Fetch ONNX Runtime
+        shell: bash
+        env:
+          ORT_VERSION: "1.22.0"
+          ORT_SHA256: d571e63a2329baacb713f441e65ad75284de354db6e1ac435fe4bebbb417986a
+        run: |
+          set -euo pipefail
+          ort="$RUNNER_TEMP/onnxruntime"
+          [ "$RUNNER_OS" = Windows ] && ort="$(cygpath -m "$ort")"
+          mkdir -p "$ort/lib" "$ort/pkg"
+          curl -fsSL -o "$ort/ort.nupkg" "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/${ORT_VERSION}/microsoft.ml.onnxruntime.${ORT_VERSION}.nupkg"
+          [ "$(cmake -E sha256sum "$ort/ort.nupkg" | cut -d' ' -f1)" = "$ORT_SHA256" ] || { echo "ONNX Runtime package checksum mismatch" >&2; exit 1; }
+          (cd "$ort/pkg" && cmake -E tar xf ../ort.nupkg)
+          cp -R "$ort/pkg/build/native/include" "$ort/include"
+          case "$RUNNER_OS" in
+            Linux)
+              cp "$ort/pkg/runtimes/linux-x64/native/libonnxruntime.so" "$ort/lib/libonnxruntime.so.1"
+              ln -s libonnxruntime.so.1 "$ort/lib/libonnxruntime.so" ;;
+            macOS)
+              cp "$ort/pkg/runtimes/osx-arm64/native/libonnxruntime.dylib" "$ort/lib/libonnxruntime.${ORT_VERSION}.dylib"
+              ln -s "libonnxruntime.${ORT_VERSION}.dylib" "$ort/lib/libonnxruntime.dylib" ;;
+            Windows)
+              cp "$ort/pkg/runtimes/win-x64/native/"onnxruntime*.{dll,lib} "$ort/lib/" ;;
+          esac
+          echo "ONNXRUNTIME_DIR=$ort" >> "$GITHUB_ENV"
+
       - name: Build Piper engine (Linux)
         if: matrix.platform == 'ubuntu-22.04'
         env:
@@ -79,7 +108,7 @@ jobs:
           src="$(mktemp -d)"
           curl -fsSL "https://github.com/OHF-Voice/piper1-gpl/archive/refs/tags/v${PIPER1_VERSION}.tar.gz" | tar xz -C "$src"
           cd "$src/piper1-gpl-${PIPER1_VERSION}/libpiper"
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PWD/install" -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PWD/install" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DONNXRUNTIME_DIR="$ONNXRUNTIME_DIR"
           cmake --build build --config Release
           cmake --install build
           dest="$GITHUB_WORKSPACE/src-tauri/piper"
@@ -106,7 +135,7 @@ jobs:
           # case-sensitive (inherited by the dirs cmake/git create under it).
           New-Item -ItemType Directory -Force -Path build | Out-Null
           fsutil.exe file setCaseSensitiveInfo build enable
-          cmake -B build "-DCMAKE_BUILD_TYPE=Release" "-DCMAKE_INSTALL_PREFIX=$PWD/install" "-DCMAKE_POLICY_VERSION_MINIMUM=3.5"
+          cmake -B build "-DCMAKE_BUILD_TYPE=Release" "-DCMAKE_INSTALL_PREFIX=$PWD/install" "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" "-DONNXRUNTIME_DIR=$env:ONNXRUNTIME_DIR"
           cmake --build build --config Release
           cmake --install build --config Release
           $dest = "$env:GITHUB_WORKSPACE/src-tauri/piper"
@@ -137,7 +166,7 @@ jobs:
           vol="$(hdiutil attach "$img" | awk -F'\t' '/\/Volumes\//{print $NF}' | tail -1)"
           curl -fsSL "https://github.com/OHF-Voice/piper1-gpl/archive/refs/tags/v${PIPER1_VERSION}.tar.gz" | tar xz -C "$vol"
           cd "$vol/piper1-gpl-${PIPER1_VERSION}/libpiper"
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PWD/install" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_OSX_ARCHITECTURES=arm64
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PWD/install" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_OSX_ARCHITECTURES=arm64 -DONNXRUNTIME_DIR="$ONNXRUNTIME_DIR"
           cmake --build build --config Release
           cmake --install build
           find install -name 'piper_exe' -type f -exec cp {} "$dest/piper_exe" \;
